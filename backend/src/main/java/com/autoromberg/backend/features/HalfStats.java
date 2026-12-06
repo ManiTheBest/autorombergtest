@@ -44,13 +44,19 @@ public record HalfStats(double median, double mean, double std, double skew, dou
 		return new HalfStats(median, mean, std, skew, kurtosis, true);
 	}
 
+	/** Feature order: mean, median, standard deviation, skewness, kurtosis. */
+	public double[] values() {
+		return new double[] { mean, median, std, skew, kurtosis };
+	}
+
+	/** Same five stats, as the difference from an eyes-open first-half baseline. */
 	public double[] minus(HalfStats other) {
-		return new double[] {
-				median - other.median,
-				mean - other.mean,
-				std - other.std,
-				skew - other.skew,
-				kurtosis - other.kurtosis
-		};
+		double[] current = values();
+		double[] baseline = other.values();
+		double[] delta = new double[current.length];
+		for (int i = 0; i < current.length; i++) {
+			delta[i] = current[i] - baseline[i];
+		}
+		return delta;
 	}
 }

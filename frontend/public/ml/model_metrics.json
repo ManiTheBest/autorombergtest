@@ -1,10 +1,56 @@
 {
   "task": "eyes open vs eyes closed",
-  "protocol": "Nested cross-validation on ESP32 device captures with at least 1500 samples. Each recording is cut at 15 seconds. Non-overlapping 3-second path-length frames are taken in each half. The eyes-open first 15 seconds is the baseline; second-half frames are scored against that baseline. Each model keeps the path-length threshold with the best validation AUC, then the test pairs are scored once.",
-  "nPairs": 15,
+  "protocol": "Leave-one-out nested cross-validation on ESP32 device captures with at least 1500 samples. Each recording is cut at 15 seconds with non-overlapping 3-second path-length frames. Features are mean, median, standard deviation, skewness, and kurtosis of the second 15 seconds minus the same stats from the eyes-open first 15 seconds. Reported scores are means over 10 random seeds.",
+  "nPairs": 16,
+  "seedRuns": 10,
+  "seeds": [
+    1601405578,
+    3372054304,
+    1477669233,
+    2451459579,
+    1973179998,
+    970833995,
+    3275365410,
+    1328395743,
+    2345052422,
+    3442706651
+  ],
   "models": [
-    {"id": "linear_regression", "name": "Linear Regression", "plThresh": 0.05, "accuracy": 0.625, "validationAccuracy": 0.5625, "auc": 0.652778, "validationAuc": 0.75},
-    {"id": "svm", "name": "Support Vector Machine", "plThresh": 0.05, "accuracy": 0.6875, "validationAccuracy": 0.875, "auc": 0.8125, "validationAuc": 0.777778},
-    {"id": "neural_network", "name": "Neural Network", "plThresh": 0.05, "accuracy": 0.5625, "validationAccuracy": 0.520833, "auc": 0.770833, "validationAuc": 0.777778}
+    {
+      "id": "linear_regression",
+      "name": "Linear Regression",
+      "plThresh": 0.05,
+      "accuracy": 0.646875,
+      "accuracyStd": 0.0726856459350813,
+      "validationAccuracy": 0.7895834,
+      "auc": 0.69375,
+      "validationAuc": 0.9611111,
+      "accuracyMin": 0.46875,
+      "accuracyMax": 0.75
+    },
+    {
+      "id": "svm",
+      "name": "Support Vector Machine",
+      "plThresh": 0.04,
+      "accuracy": 0.69375,
+      "accuracyStd": 0.051916399143237965,
+      "validationAccuracy": 0.9812501,
+      "auc": 0.76875,
+      "validationAuc": 0.9798612,
+      "accuracyMin": 0.625,
+      "accuracyMax": 0.78125
+    },
+    {
+      "id": "neural_network",
+      "name": "Neural Network",
+      "plThresh": 0.04,
+      "accuracy": 0.66875,
+      "accuracyStd": 0.06123724356957945,
+      "validationAccuracy": 0.978125,
+      "auc": 0.75625,
+      "validationAuc": 0.9819446000000001,
+      "accuracyMin": 0.53125,
+      "accuracyMax": 0.75
+    }
   ]
 }

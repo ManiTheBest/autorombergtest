@@ -37,7 +37,7 @@ public class ModelEvaluationService {
 		Files.createDirectories(featureFile.getParent());
 		Files.createDirectories(metricsFile.getParent());
 		StringBuilder body = new StringBuilder();
-		body.append("# thresh pairId label med mean std skew kurtosis\n");
+		body.append("# thresh pairId label dMean dMedian dStd dSkew dKurtosis\n");
 		for (FeatureExample example : examples) {
 			body.append(example.toRow()).append('\n');
 		}

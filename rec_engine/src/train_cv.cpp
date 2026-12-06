@@ -1,11 +1,11 @@
-// Nested (double) cross-validation for LR, linear SVM, and a small MLP.
+// Leave-one-out nested cross-validation for LR, linear SVM, and a small MLP.
 // Input rows from Spring (device captures), one block per path-length threshold:
-//   thresh pairId label median mean std skew kurtosis
-// Windows with path length below the threshold are kept. Outer folds hold out
-// the test pairs. The remaining pairs are split into train and validation.
+//   thresh pairId label dMean dMedian dStd dSkew dKurtosis
+// Outer loop: each pair is held out once. Remaining pairs split into train/val.
 // Each model picks its threshold on validation AUC.
 // The SVM also picks C, training passes, and its decision cutoff there.
-// Usage: ./romberg_cv features.txt model_metrics.json
+// Usage: ./romberg_cv features.txt model_metrics.json [seed]
+// If seed is omitted, a random seed from std::random_device is used and written to the JSON.
 
 #include <algorithm>
 #include <cmath>
@@ -154,9 +154,9 @@ struct MLP {
   double b2 = 0;
 };
 
-static MLP fit_mlp(const std::vector<std::vector<double>>& X, const std::vector<int>& y, std::mt19937& rng) {
+static MLP fit_mlp(const std::vector<std::vector<double>>& X, const std::vector<int>& y, std::mt19937& rng,
+                   int hidden = 4, double lr = 0.05, int epochs = 120, double l2 = 0.001) {
   const int d = static_cast<int>(X[0].size());
-  const int hidden = 8;
   MLP m;
   m.h = hidden;
   std::normal_distribution<double> nd(0, 0.2);
@@ -169,8 +169,8 @@ static MLP fit_mlp(const std::vector<std::vector<double>>& X, const std::vector<
   }
   std::vector<int> order(X.size());
   std::iota(order.begin(), order.end(), 0);
-  const double lr = 0.05;
-  for (int ep = 0; ep < 120; ++ep) {
+  const double decay = 1.0 - lr * l2;
+  for (int ep = 0; ep < epochs; ++ep) {
     std::shuffle(order.begin(), order.end(), rng);
     for (int i : order) {
       std::vector<double> h(hidden);
@@ -185,8 +185,12 @@ static MLP fit_mlp(const std::vector<std::vector<double>>& X, const std::vector<
       double dL = pred - y[i];
       for (int k = 0; k < hidden; ++k) {
         double dz = dL * m.W2[k] * (1.0 - h[k] * h[k]);
-        for (int j = 0; j < d; ++j) m.W1[k][j] -= lr * dz * X[i][j];
+        for (int j = 0; j < d; ++j) {
+          m.W1[k][j] *= decay;
+          m.W1[k][j] -= lr * dz * X[i][j];
+        }
         m.b1[k] -= lr * dz;
+        m.W2[k] *= decay;
         m.W2[k] -= lr * dL * h[k];
       }
       m.b2 -= lr * dL;
@@ -357,10 +361,18 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  std::mt19937 split_rng(2);
+  unsigned seed = std::random_device{}();
+  if (argc > 3) seed = static_cast<unsigned>(std::stoul(argv[3]));
+  std::cout << "seed " << seed << "\n";
+  std::mt19937 split_rng(seed);
   std::shuffle(pairs.begin(), pairs.end(), split_rng);
-  const int outer_k = pairs.size() < 8 ? static_cast<int>(pairs.size()) : 4;
-  const int test_count = std::max(1, static_cast<int>(pairs.size()) / outer_k);
+  // Leave-one-out outer loop: each pair is the sole test fold once.
+  const int outer_k = static_cast<int>(pairs.size());
+  const int test_count = 1;
+
+  auto fold_seed = [&](int fold, unsigned salt = 0) {
+    return seed + static_cast<unsigned>(fold + 1) * 10007u + salt;
+  };
 
   auto run_model = [&](const std::string& which) {
     std::vector<FoldScore> folds;
@@ -389,10 +401,12 @@ int main(int argc, char** argv) {
         auto val = subset(rows, val_pairs, z);
         auto test = subset(rows, test_pairs, z);
         if (train.empty() || val.empty() || test.empty()) continue;
-        std::mt19937 rng(2);
+        // Same derived seed for val/test fits so the trained model matches.
+        unsigned fit_seed = fold_seed(fold);
+        std::mt19937 rng(fit_seed);
         auto val_metrics = evaluate(which, train, val, rng);
         if (val_metrics.auc > best.val_auc) {
-          std::mt19937 test_rng(2);
+          std::mt19937 test_rng(fit_seed);
           auto test_metrics = evaluate(which, train, test, test_rng);
           best.thresh = thresh;
           best.val_accuracy = val_metrics.accuracy;
@@ -449,7 +463,7 @@ int main(int argc, char** argv) {
         for (const auto& e : test) ytest.push_back(e.label);
         for (double C : penalties) {
           for (int epochs : passes) {
-            std::mt19937 rng(2);
+            std::mt19937 rng(fold_seed(fold, static_cast<unsigned>(C * 1000) + static_cast<unsigned>(epochs)));
             auto model = fit_svm(Xtr, ytr, rng, C, epochs);
             std::vector<double> val_scores, test_scores;
             for (const auto& e : val) val_scores.push_back(score_svm(model, e.x));
@@ -476,9 +490,89 @@ int main(int argc, char** argv) {
     return folds;
   };
 
+  auto run_nn = [&]() {
+    const int hiddens[] = {2, 4, 8};
+    const double lrs[] = {0.01, 0.05};
+    const int passes[] = {60, 120};
+    const double regs[] = {0.0, 0.001, 0.01};
+    std::vector<FoldScore> folds;
+    for (int fold = 0; fold < outer_k; ++fold) {
+      int test_begin = fold * test_count;
+      int test_end = (fold == outer_k - 1) ? static_cast<int>(pairs.size()) : test_begin + test_count;
+      std::vector<int> test_pairs(pairs.begin() + test_begin, pairs.begin() + test_end);
+      std::vector<int> rest;
+      for (int id : pairs)
+        if (std::find(test_pairs.begin(), test_pairs.end(), id) == test_pairs.end()) rest.push_back(id);
+      int n_val = std::max(2, static_cast<int>(rest.size()) / 4);
+      std::vector<int> val_pairs(rest.end() - n_val, rest.end());
+      std::vector<int> train_pairs(rest.begin(), rest.end() - n_val);
+
+      FoldScore best;
+      best.val_auc = -1;
+      int best_h = 4;
+      double best_lr = 0.05;
+      int best_passes = 120;
+      double best_l2 = 0.001;
+      for (double fraction : grid) {
+        auto rows = for_thresh(examples, fraction);
+        std::vector<Example> train_raw;
+        for (const auto& e : rows)
+          if (std::find(train_pairs.begin(), train_pairs.end(), e.pair_id) != train_pairs.end())
+            train_raw.push_back(e);
+        if (train_raw.empty()) continue;
+        auto z = fit_z(train_raw);
+        auto train = subset(rows, train_pairs, z);
+        auto val = subset(rows, val_pairs, z);
+        auto test = subset(rows, test_pairs, z);
+        if (train.empty() || val.empty() || test.empty()) continue;
+        std::vector<std::vector<double>> Xtr;
+        std::vector<int> ytr, yval, ytest;
+        for (const auto& e : train) {
+          Xtr.push_back(e.x);
+          ytr.push_back(e.label);
+        }
+        for (const auto& e : val) yval.push_back(e.label);
+        for (const auto& e : test) ytest.push_back(e.label);
+        for (int hidden : hiddens) {
+          for (double learn : lrs) {
+            for (int epochs : passes) {
+              for (double l2 : regs) {
+                unsigned salt = static_cast<unsigned>(hidden * 1000 + epochs + static_cast<int>(l2 * 1e6) +
+                                                     static_cast<int>(learn * 1000));
+                std::mt19937 rng(fold_seed(fold, salt));
+                auto model = fit_mlp(Xtr, ytr, rng, hidden, learn, epochs, l2);
+                std::vector<double> val_scores, test_scores;
+                for (const auto& e : val) val_scores.push_back(score_mlp(model, e.x));
+                for (const auto& e : test) test_scores.push_back(score_mlp(model, e.x));
+                double val_auc = auc(val_scores, yval);
+                if (val_auc > best.val_auc) {
+                  double cutoff = best_cutoff(val_scores, yval);
+                  best.thresh = fraction;
+                  best.val_auc = val_auc;
+                  best.val_accuracy = accuracy_at(val_scores, yval, cutoff);
+                  best.test_accuracy = accuracy_at(test_scores, ytest, cutoff);
+                  best.test_auc = auc(test_scores, ytest);
+                  best_h = hidden;
+                  best_lr = learn;
+                  best_passes = epochs;
+                  best_l2 = l2;
+                }
+              }
+            }
+          }
+        }
+      }
+      folds.push_back(best);
+      std::cout << "nn fold " << fold << " thresh " << best.thresh << " h " << best_h
+                << " lr " << best_lr << " passes " << best_passes << " l2 " << best_l2
+                << " val acc " << best.val_accuracy << " test acc " << best.test_accuracy << "\n";
+    }
+    return folds;
+  };
+
   auto lr = run_model("lr");
   auto svm = run_svm();
-  auto nn = run_model("nn");
+  auto nn = run_nn();
 
   auto acc = [](const std::vector<FoldScore>& folds, auto member) {
     std::vector<double> values;
@@ -494,8 +588,9 @@ int main(int argc, char** argv) {
   std::ofstream out(out_path);
   out << "{\n";
   out << "  \"task\": \"eyes open vs eyes closed\",\n";
-  out << "  \"protocol\": \"Nested cross-validation on ESP32 device captures with at least 1500 samples. Each recording is cut at 15 seconds. Non-overlapping 3-second path-length frames are taken in each half. The eyes-open first 15 seconds is the baseline; second-half frames are scored against that baseline. Each model keeps the path-length threshold with the best validation AUC, then the test pairs are scored once.\",\n";
+  out << "  \"protocol\": \"Leave-one-out nested cross-validation on ESP32 device captures with at least 1500 samples. Each recording is cut at 15 seconds. Non-overlapping 3-second path-length frames are taken in each half. Features are the mean, median, standard deviation, skewness, and kurtosis of the second 15 seconds minus the same stats from the eyes-open first 15 seconds. Each outer fold holds out one pair. Models pick path-length threshold on validation AUC; SVM also tunes C and epochs, and the neural net tunes hidden size, learning rate, epochs, and L2. Pair order and model training use a random seed recorded in this file.\",\n";
   out << "  \"nPairs\": " << pairs.size() << ",\n";
+  out << "  \"seed\": " << seed << ",\n";
   out << "  \"models\": [\n";
   auto emit = [&](const std::string& id, const std::string& name, const std::vector<FoldScore>& folds, bool last) {
     out << "    {\"id\": \"" << id << "\", \"name\": \"" << name
