@@ -18,6 +18,10 @@ public class FeatureExtractionService {
 
 	/** ESP32 capture rate from romberg_capture.ino. */
 	public static final double FS = 50.0;
+	/** Wall-clock half length used for baseline and evaluation. */
+	public static final double HALF_SECONDS = 15.0;
+	/** Non-overlapping frame length inside each 15 s half. */
+	public static final double FRAME_SECONDS = 3.0;
 	private static final Duration PAIR_WINDOW = Duration.ofMinutes(30);
 
 	private final RombergTestRepository repository;
@@ -30,12 +34,10 @@ public class FeatureExtractionService {
 		List<DeviceSession> sessions = loadDeviceSessions();
 		List<DevicePair> pairs = pairSessions(sessions);
 
-		record Series(int pairId, int eyesClosed, List<Double> pathLength) {
-		}
 		List<Series> series = new ArrayList<>();
 		for (DevicePair pair : pairs) {
-			series.add(new Series(pair.pairId(), 0, pathLengths(parseAccel(pair.open().csvContent()), FS)));
-			series.add(new Series(pair.pairId(), 1, pathLengths(parseAccel(pair.closed().csvContent()), FS)));
+			series.add(halves(pair.pairId(), 0, parseAccel(pair.open().csvContent())));
+			series.add(halves(pair.pairId(), 1, parseAccel(pair.closed().csvContent())));
 		}
 
 		List<FeatureExample> examples = new ArrayList<>();
@@ -46,15 +48,10 @@ public class FeatureExtractionService {
 			Map<Integer, HalfStats> eo2 = new HashMap<>();
 			Map<Integer, HalfStats> ec2 = new HashMap<>();
 			for (Series item : series) {
-				List<Double> kept = new ArrayList<>();
-				for (double pl : item.pathLength()) {
-					if (pl < thresh) {
-						kept.add(pl);
-					}
-				}
-				int mid = kept.size() / 2;
-				HalfStats first = HalfStats.of(kept.subList(0, mid));
-				HalfStats second = HalfStats.of(kept.subList(mid, kept.size()));
+				// Keep every ≥1500-sample pair: if the threshold filters out all frames,
+				// fall back to the unfiltered half so the pair still enters CV.
+				HalfStats first = HalfStats.of(keptOrAll(item.firstHalf(), thresh));
+				HalfStats second = HalfStats.of(keptOrAll(item.secondHalf(), thresh));
 				if (item.eyesClosed() == 0) {
 					eo1.put(item.pairId(), first);
 					eo2.put(item.pairId(), second);
@@ -79,13 +76,36 @@ public class FeatureExtractionService {
 		return examples;
 	}
 
+	private static Series halves(int pairId, int eyesClosed, List<double[]> rows) {
+		int halfSamples = (int) Math.floor(HALF_SECONDS * FS);
+		List<Double> first = pathLengths(rows, 0, halfSamples);
+		List<Double> second = pathLengths(rows, halfSamples, Math.min(rows.size(), 2 * halfSamples));
+		return new Series(pairId, eyesClosed, first, second);
+	}
+
+	private static List<Double> keepUnder(List<Double> values, double thresh) {
+		List<Double> kept = new ArrayList<>();
+		for (double value : values) {
+			if (value < thresh) {
+				kept.add(value);
+			}
+		}
+		return kept;
+	}
+
+	/** Prefer threshold-filtered frames; if none remain, use the full half. */
+	private static List<Double> keptOrAll(List<Double> values, double thresh) {
+		List<Double> kept = keepUnder(values, thresh);
+		return kept.isEmpty() ? values : kept;
+	}
+
 	private List<DeviceSession> loadDeviceSessions() {
 		List<DeviceSession> sessions = new ArrayList<>();
 		for (RombergTest test : repository.findAllByOrderByCreatedAtDesc()) {
 			if (test.getSource() != null && !test.getSource().isBlank()) {
 				continue;
 			}
-			if (test.getSampleCount() == null || test.getSampleCount() < 1000) {
+			if (test.getSampleCount() == null || test.getSampleCount() < 1500) {
 				continue;
 			}
 			if (test.getCsvContent() == null || test.getCsvContent().length() < 1000) {
@@ -198,17 +218,15 @@ public class FeatureExtractionService {
 		return rows;
 	}
 
-	static List<Double> pathLengths(List<double[]> xx, double fs) {
-		int n = xx.size();
-		int nPer = (int) Math.floor(3.0 * fs);
-		int nInc = (int) Math.floor(fs);
-		int nFrames = (int) Math.floor(n / (double) nInc) - 3 + 1;
+	/**
+	 * Non-overlapping 3 s frames over a wall-clock slice (typically 15 s → 5 frames).
+	 */
+	static List<Double> pathLengths(List<double[]> xx, int begin, int end) {
+		int nPer = (int) Math.floor(FRAME_SECONDS * FS);
+		int nInc = nPer;
 		List<Double> pl = new ArrayList<>();
-		int start = 0;
-		for (int frame = 0; frame < nFrames; frame++) {
-			if (start + nPer > n) {
-				break;
-			}
+		int start = begin;
+		while (start + nPer <= end && start + nPer <= xx.size()) {
 			double sum = 0;
 			int count = 0;
 			for (int i = 0; i < nPer - 1; i++) {
@@ -231,6 +249,9 @@ public class FeatureExtractionService {
 			}
 		}
 		throw new IllegalArgumentException("Missing column " + name);
+	}
+
+	private record Series(int pairId, int eyesClosed, List<Double> firstHalf, List<Double> secondHalf) {
 	}
 
 	private record DeviceSession(long id, Instant createdAt, boolean eyesOpen, String csvContent) {

@@ -7,7 +7,7 @@ import java.util.List;
 public record HalfStats(double median, double mean, double std, double skew, double kurtosis, boolean ok) {
 
 	public static HalfStats of(List<Double> values) {
-		if (values.size() < 2) {
+		if (values.isEmpty()) {
 			return new HalfStats(0, 0, 0, 0, 0, false);
 		}
 		List<Double> sorted = new ArrayList<>(values);
@@ -21,6 +21,9 @@ public record HalfStats(double median, double mean, double std, double skew, dou
 			mean += value;
 		}
 		mean /= n;
+		if (n == 1) {
+			return new HalfStats(median, mean, 0, 0, 0, true);
+		}
 		double variance = 0;
 		for (double value : values) {
 			double delta = value - mean;

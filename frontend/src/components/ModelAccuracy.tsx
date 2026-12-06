@@ -45,9 +45,10 @@ export function ModelAccuracy() {
           Eyes open vs eyes closed
         </h2>
         <p className="mt-3 text-muted">
-          Only ESP32 device captures from Neon are used. Low path-length frames are kept, split
-          into two halves, and the eyes-open first half is the baseline. Nested cross-validation
-          scores linear regression, SVM, and the neural network on held-out pairs.
+          Only ESP32 device captures with at least 1500 samples are used. Each recording is cut at
+          15 seconds. Inside each half, path-length frames are taken every 3 seconds. The
+          eyes-open first 15 seconds is the baseline; the second 15 seconds is what is classified.
+          Nested cross-validation scores linear regression, SVM, and the neural network.
         </p>
       </div>
       <div className="grid gap-px overflow-hidden border border-line bg-line sm:grid-cols-3">

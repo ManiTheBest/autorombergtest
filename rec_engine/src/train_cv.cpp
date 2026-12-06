@@ -494,7 +494,7 @@ int main(int argc, char** argv) {
   std::ofstream out(out_path);
   out << "{\n";
   out << "  \"task\": \"eyes open vs eyes closed\",\n";
-  out << "  \"protocol\": \"Nested cross-validation on ESP32 device captures only. Valid path-length frames are split into two equal halves. The eyes-open first half is the baseline for both eyes-open and eyes-closed second halves. Each model keeps the path-length threshold with the best validation AUC, then the test pairs are scored once.\",\n";
+  out << "  \"protocol\": \"Nested cross-validation on ESP32 device captures with at least 1500 samples. Each recording is cut at 15 seconds. Non-overlapping 3-second path-length frames are taken in each half. The eyes-open first 15 seconds is the baseline; second-half frames are scored against that baseline. Each model keeps the path-length threshold with the best validation AUC, then the test pairs are scored once.\",\n";
   out << "  \"nPairs\": " << pairs.size() << ",\n";
   out << "  \"models\": [\n";
   auto emit = [&](const std::string& id, const std::string& name, const std::vector<FoldScore>& folds, bool last) {

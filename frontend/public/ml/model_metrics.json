@@ -1,10 +1,10 @@
 {
   "task": "eyes open vs eyes closed",
-  "protocol": "Nested cross-validation on ESP32 device captures only. Valid path-length frames are split into two equal halves. The eyes-open first half is the baseline for both eyes-open and eyes-closed second halves. Each model keeps the path-length threshold with the best validation AUC, then the test pairs are scored once.",
-  "nPairs": 7,
+  "protocol": "Nested cross-validation on ESP32 device captures with at least 1500 samples. Each recording is cut at 15 seconds. Non-overlapping 3-second path-length frames are taken in each half. The eyes-open first 15 seconds is the baseline; second-half frames are scored against that baseline. Each model keeps the path-length threshold with the best validation AUC, then the test pairs are scored once.",
+  "nPairs": 15,
   "models": [
-    {"id": "linear_regression", "name": "Linear Regression", "plThresh": 0.07, "accuracy": 0.428571, "validationAccuracy": 0.571429, "auc": 0.142857, "validationAuc": 0.821429},
-    {"id": "svm", "name": "Support Vector Machine", "plThresh": 0.07, "accuracy": 0.142857, "validationAccuracy": 0.892857, "auc": 0.142857, "validationAuc": 0.857143},
-    {"id": "neural_network", "name": "Neural Network", "plThresh": 0.07, "accuracy": 0.571429, "validationAccuracy": 0.642857, "auc": 0.428571, "validationAuc": 0.892857}
+    {"id": "linear_regression", "name": "Linear Regression", "plThresh": 0.05, "accuracy": 0.625, "validationAccuracy": 0.5625, "auc": 0.652778, "validationAuc": 0.75},
+    {"id": "svm", "name": "Support Vector Machine", "plThresh": 0.05, "accuracy": 0.6875, "validationAccuracy": 0.875, "auc": 0.8125, "validationAuc": 0.777778},
+    {"id": "neural_network", "name": "Neural Network", "plThresh": 0.05, "accuracy": 0.5625, "validationAccuracy": 0.520833, "auc": 0.770833, "validationAuc": 0.777778}
   ]
 }
