@@ -19,17 +19,13 @@ Gyro columns (`gx,gy,gz`) are not stored for this project.
 
 - Java 21+ (JDK 25 works)
 - Node.js 20+
-- A [Neon](https://neon.tech) project (Postgres)
+- `backend/.env` already filled in with the Neon JDBC URL, user, and password
 
-## 1. Neon database
+`backend/.env.example` is only a blank template. Do not copy it over an existing `backend/.env`. The site uses `http://localhost:8080` when `frontend/.env.local` is absent, so that file is optional.
 
-```bash
-cp backend/.env.example backend/.env
-```
+## 1. Spring backend (saves approved CSVs)
 
-Edit `backend/.env` with your Neon JDBC URL, user, and password.
-
-## 2. Spring backend (saves approved CSVs)
+From the repo root, in one terminal:
 
 ```bash
 cd backend
@@ -39,15 +35,17 @@ set -a && source .env && set +a
 
 Runs on **http://localhost:8080**.
 
-## 3. Next.js frontend (device ingest + review UI)
+## 2. Next.js website
+
+In a second terminal, from the repo root:
 
 ```bash
 cd frontend
-cp .env.local.example .env.local
+npm install
 npm run dev
 ```
 
-Open **http://localhost:3000**.
+Open **http://localhost:3000**. `npm install` is only needed the first time, or after dependencies change. The backend must stay running to list saved sessions and to send a capture to Neon.
 
 | Method | Path | Purpose |
 |--------|------|---------|
@@ -56,7 +54,7 @@ Open **http://localhost:3000**.
 | `POST` | `/api/pending/{id}/commit` | Save cleaned CSV to Spring/Neon |
 | `DELETE` | `/api/pending/{id}` | Discard pending capture |
 
-## 4. ESP32 sketch
+## 3. ESP32 sketch
 
 In `romberg_capture.ino` set Wi‑Fi and:
 
@@ -67,7 +65,7 @@ const char *API_BASE = "http://192.168.1.163:3000"; // your Mac LAN IP + Next.js
 Flash, open Serial Monitor at 115200, send any character to run a test.  
 On success you should see HTTP **202** and the capture appears under **Incoming device captures**. Click **Send cleaned CSV to database** to write it to Neon.
 
-## Manual smoke test (without ESP32)
+## 4. Manual smoke test (without ESP32)
 
 With Next.js running:
 
