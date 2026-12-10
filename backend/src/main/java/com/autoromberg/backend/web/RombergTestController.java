@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -26,9 +27,19 @@ public class RombergTestController {
 		this.service = service;
 	}
 
-	@PostMapping
+	@PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
 	public ResponseEntity<TestDetailResponse> create(@Valid @RequestBody CreateTestRequest request) {
 		return ResponseEntity.status(201).body(service.create(request));
+	}
+
+	@PostMapping(consumes = "text/csv")
+	public ResponseEntity<TestDetailResponse> createFromDevice(
+			@RequestBody String csv,
+			@RequestParam(defaultValue = "30000") int durationMs,
+			@RequestParam int sampleCount,
+			@RequestParam(required = false) Short eyesOpen,
+			@RequestParam(required = false) String phase) {
+		return ResponseEntity.status(201).body(service.createFromDevice(csv, durationMs, sampleCount, eyesOpen, phase));
 	}
 
 	@GetMapping

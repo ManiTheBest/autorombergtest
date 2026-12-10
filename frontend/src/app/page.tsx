@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { LiveTest } from "@/components/LiveTest";
 import { ModelAccuracy } from "@/components/ModelAccuracy";
 import { PendingReview } from "@/components/PendingReview";
 import { WaveVisual } from "@/components/WaveVisual";
@@ -63,6 +64,8 @@ export default async function HomePage() {
           </div>
         </div>
       </section>
+
+      <LiveTest />
 
       <ModelAccuracy />
 

@@ -31,12 +31,36 @@ public class RombergTest {
 
 	private String source;
 
-	/** 1 = eyes open, 0 = eyes closed. Null when unlabeled. */
-	@Column(name = "eyes_open")
+	/** 1 = eyes open, 0 = eyes closed. Null on a live test until feedback supplies the label. */
+	@Column(name = "eyes_open", nullable = true)
 	private Short eyesOpen;
 
 	@Column(nullable = false, columnDefinition = "TEXT")
 	private String csvContent;
+
+	/** "baseline" or "test" for live captures started from the Serial Monitor. Null for plain 1/0 captures. */
+	private String phase;
+
+	/** For a live test: the baseline capture it is compared against. */
+	private Long baselineId;
+
+	/** Model verdict for a live test: true = pass (eyes-open-like), false = fail (eyes-closed-like). */
+	private Boolean predictedPass;
+
+	private String predictionModel;
+
+	private Long predictionSeed;
+
+	/** Mean test accuracy (over the seed runs) of the model used for the prediction. */
+	private Double predictionAccuracy;
+
+	/** Test accuracy of the chosen model on the chosen seed. */
+	private Double predictionSeedAccuracy;
+
+	private Instant predictedAt;
+
+	/** User feedback on the prediction. Only live tests with feedback are used for training. */
+	private Boolean feedbackCorrect;
 
 	@PrePersist
 	void onCreate() {
@@ -99,5 +123,85 @@ public class RombergTest {
 
 	public void setCsvContent(String csvContent) {
 		this.csvContent = csvContent;
+	}
+
+	public String getPhase() {
+		return phase;
+	}
+
+	public void setPhase(String phase) {
+		this.phase = phase;
+	}
+
+	public Long getBaselineId() {
+		return baselineId;
+	}
+
+	public void setBaselineId(Long baselineId) {
+		this.baselineId = baselineId;
+	}
+
+	public Boolean getPredictedPass() {
+		return predictedPass;
+	}
+
+	public void setPredictedPass(Boolean predictedPass) {
+		this.predictedPass = predictedPass;
+	}
+
+	public String getPredictionModel() {
+		return predictionModel;
+	}
+
+	public void setPredictionModel(String predictionModel) {
+		this.predictionModel = predictionModel;
+	}
+
+	public Long getPredictionSeed() {
+		return predictionSeed;
+	}
+
+	public void setPredictionSeed(Long predictionSeed) {
+		this.predictionSeed = predictionSeed;
+	}
+
+	public Double getPredictionAccuracy() {
+		return predictionAccuracy;
+	}
+
+	public void setPredictionAccuracy(Double predictionAccuracy) {
+		this.predictionAccuracy = predictionAccuracy;
+	}
+
+	public Double getPredictionSeedAccuracy() {
+		return predictionSeedAccuracy;
+	}
+
+	public void setPredictionSeedAccuracy(Double predictionSeedAccuracy) {
+		this.predictionSeedAccuracy = predictionSeedAccuracy;
+	}
+
+	public Instant getPredictedAt() {
+		return predictedAt;
+	}
+
+	public void setPredictedAt(Instant predictedAt) {
+		this.predictedAt = predictedAt;
+	}
+
+	public Boolean getFeedbackCorrect() {
+		return feedbackCorrect;
+	}
+
+	public void setFeedbackCorrect(Boolean feedbackCorrect) {
+		this.feedbackCorrect = feedbackCorrect;
+	}
+
+	/** Ground truth from feedback: true = really passed. Null until the user gives feedback. */
+	public Boolean confirmedPass() {
+		if (feedbackCorrect == null || predictedPass == null) {
+			return null;
+		}
+		return feedbackCorrect ? predictedPass : !predictedPass;
 	}
 }

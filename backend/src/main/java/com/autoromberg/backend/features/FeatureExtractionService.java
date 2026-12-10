@@ -30,20 +30,39 @@ public class FeatureExtractionService {
 		this.repository = repository;
 	}
 
+	/** Minimum samples for a capture to be used in training or a live prediction. */
+	public static final int MIN_SAMPLES = 1500;
+
 	public List<FeatureExample> extract() {
-		List<DeviceSession> sessions = loadDeviceSessions();
+		return extract(null);
+	}
+
+	/**
+	 * Labeled examples from device pairs created before {@code before} (all pairs when null).
+	 * Plain 1/0 captures are paired by time; live baseline/test pairs are included only once the
+	 * user has given feedback, with the test labeled by the confirmed pass (0) or fail (1).
+	 */
+	public List<FeatureExample> extract(Instant before) {
+		List<DeviceSession> sessions = loadDeviceSessions(before);
 		List<DevicePair> pairs = pairSessions(sessions);
 
 		List<Series> series = new ArrayList<>();
+		Map<Integer, Integer> testLabels = new HashMap<>();
 		for (DevicePair pair : pairs) {
 			series.add(halves(pair.pairId(), 0, parseAccel(pair.open().csvContent())));
 			series.add(halves(pair.pairId(), 1, parseAccel(pair.closed().csvContent())));
+			testLabels.put(pair.pairId(), 1);
+		}
+		int nextPairId = pairs.size() + 1;
+		for (LivePair live : loadConfirmedLivePairs(before)) {
+			int pairId = nextPairId++;
+			series.add(halves(pairId, 0, parseAccel(live.baselineCsv())));
+			series.add(halves(pairId, 1, parseAccel(live.testCsv())));
+			testLabels.put(pairId, live.passed() ? 0 : 1);
 		}
 
 		List<FeatureExample> examples = new ArrayList<>();
-		// Device accel path lengths are larger than phone uncalibrated (~0.04–0.25).
-		for (int step = 40; step <= 250; step += 10) {
-			double thresh = step / 1000.0;
+		for (double thresh : thresholds()) {
 			Map<Integer, HalfStats> eo1 = new HashMap<>();
 			Map<Integer, HalfStats> eo2 = new HashMap<>();
 			Map<Integer, HalfStats> ec2 = new HashMap<>();
@@ -52,7 +71,7 @@ public class FeatureExtractionService {
 				// fall back to the unfiltered half so the pair still enters CV.
 				HalfStats first = HalfStats.of(keptOrAll(item.firstHalf(), thresh));
 				HalfStats second = HalfStats.of(keptOrAll(item.secondHalf(), thresh));
-				if (item.eyesClosed() == 0) {
+				if (item.role() == 0) {
 					eo1.put(item.pairId(), first);
 					eo2.put(item.pairId(), second);
 				} else {
@@ -70,17 +89,60 @@ public class FeatureExtractionService {
 					continue;
 				}
 				examples.add(new FeatureExample(thresh, pairId, 0, openSecond.minus(openFirst)));
-				examples.add(new FeatureExample(thresh, pairId, 1, closedSecond.minus(openFirst)));
+				examples.add(new FeatureExample(thresh, pairId, testLabels.get(pairId), closedSecond.minus(openFirst)));
 			}
 		}
 		return examples;
 	}
 
-	private static Series halves(int pairId, int eyesClosed, List<double[]> rows) {
+	/**
+	 * Unlabeled features for a live pair, one row per threshold:
+	 * {@code thresh dMean dMedian dStd dSkew dKurtosis} (test second half minus baseline first half).
+	 */
+	public List<String> liveRows(String baselineCsv, String testCsv) {
+		Series baseline = halves(0, 0, parseAccel(baselineCsv));
+		Series test = halves(0, 1, parseAccel(testCsv));
+		List<String> rows = new ArrayList<>();
+		for (double thresh : thresholds()) {
+			HalfStats openFirst = HalfStats.of(keptOrAll(baseline.firstHalf(), thresh));
+			HalfStats testSecond = HalfStats.of(keptOrAll(test.secondHalf(), thresh));
+			if (!openFirst.ok() || !testSecond.ok()) {
+				continue;
+			}
+			double[] d = testSecond.minus(openFirst);
+			rows.add(thresh + " " + d[0] + " " + d[1] + " " + d[2] + " " + d[3] + " " + d[4]);
+		}
+		return rows;
+	}
+
+	/** Why a capture cannot be used, or null when it is usable. */
+	public static String unusableReason(RombergTest test) {
+		if (test.getSampleCount() == null || test.getSampleCount() < MIN_SAMPLES) {
+			return "has " + test.getSampleCount() + " samples; at least " + MIN_SAMPLES + " are required";
+		}
+		if (test.getCsvContent() == null || test.getCsvContent().length() < 1000) {
+			return "CSV is empty or too short";
+		}
+		if (!hasMotion(parseAccel(test.getCsvContent()))) {
+			return "accelerometer shows no motion (sensor may be disconnected)";
+		}
+		return null;
+	}
+
+	/** Device accel path lengths are larger than phone uncalibrated (~0.04–0.25). */
+	private static List<Double> thresholds() {
+		List<Double> grid = new ArrayList<>();
+		for (int step = 40; step <= 250; step += 10) {
+			grid.add(step / 1000.0);
+		}
+		return grid;
+	}
+
+	private static Series halves(int pairId, int role, List<double[]> rows) {
 		int halfSamples = (int) Math.floor(HALF_SECONDS * FS);
 		List<Double> first = pathLengths(rows, 0, halfSamples);
 		List<Double> second = pathLengths(rows, halfSamples, Math.min(rows.size(), 2 * halfSamples));
-		return new Series(pairId, eyesClosed, first, second);
+		return new Series(pairId, role, first, second);
 	}
 
 	private static List<Double> keepUnder(List<Double> values, double thresh) {
@@ -99,29 +161,44 @@ public class FeatureExtractionService {
 		return kept.isEmpty() ? values : kept;
 	}
 
-	private List<DeviceSession> loadDeviceSessions() {
+	private List<DeviceSession> loadDeviceSessions(Instant before) {
 		List<DeviceSession> sessions = new ArrayList<>();
 		for (RombergTest test : repository.findAllByOrderByCreatedAtDesc()) {
 			if (test.getSource() != null && !test.getSource().isBlank()) {
 				continue;
 			}
-			if (test.getSampleCount() == null || test.getSampleCount() < 1500) {
+			// Live baseline/test captures are paired explicitly in loadConfirmedLivePairs.
+			if (test.getPhase() != null) {
 				continue;
 			}
-			if (test.getCsvContent() == null || test.getCsvContent().length() < 1000) {
+			if (before != null && !test.getCreatedAt().isBefore(before)) {
 				continue;
 			}
-			if (test.getEyesOpen() == null) {
-				continue;
-			}
-			List<double[]> rows = parseAccel(test.getCsvContent());
-			if (!hasMotion(rows)) {
+			if (test.getEyesOpen() == null || unusableReason(test) != null) {
 				continue;
 			}
 			sessions.add(new DeviceSession(test.getId(), test.getCreatedAt(), test.getEyesOpen() == 1, test.getCsvContent()));
 		}
 		sessions.sort(Comparator.comparing(DeviceSession::createdAt));
 		return sessions;
+	}
+
+	private List<LivePair> loadConfirmedLivePairs(Instant before) {
+		List<LivePair> pairs = new ArrayList<>();
+		for (RombergTest test : repository.findAllByOrderByCreatedAtDesc()) {
+			if (!"test".equals(test.getPhase()) || test.confirmedPass() == null || test.getBaselineId() == null) {
+				continue;
+			}
+			if (before != null && !test.getCreatedAt().isBefore(before)) {
+				continue;
+			}
+			RombergTest baseline = repository.findById(test.getBaselineId()).orElse(null);
+			if (baseline == null || unusableReason(baseline) != null || unusableReason(test) != null) {
+				continue;
+			}
+			pairs.add(new LivePair(baseline.getCsvContent(), test.getCsvContent(), test.confirmedPass()));
+		}
+		return pairs;
 	}
 
 	private static List<DevicePair> pairSessions(List<DeviceSession> sessions) {
@@ -251,7 +328,11 @@ public class FeatureExtractionService {
 		throw new IllegalArgumentException("Missing column " + name);
 	}
 
-	private record Series(int pairId, int eyesClosed, List<Double> firstHalf, List<Double> secondHalf) {
+	/** role 0 = eyes-open baseline capture, 1 = the capture being classified. */
+	private record Series(int pairId, int role, List<Double> firstHalf, List<Double> secondHalf) {
+	}
+
+	private record LivePair(String baselineCsv, String testCsv, boolean passed) {
 	}
 
 	private record DeviceSession(long id, Instant createdAt, boolean eyesOpen, String csvContent) {

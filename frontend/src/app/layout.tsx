@@ -48,6 +48,9 @@ export default function RootLayout({
               </span>
             </Link>
             <nav className="flex items-center gap-6 text-sm text-muted">
+              <a href="#live" className="hidden hover:text-foreground sm:inline">
+                Live test
+              </a>
               <a href="#models" className="hidden hover:text-foreground sm:inline">
                 Models
               </a>

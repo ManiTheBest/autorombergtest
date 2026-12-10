@@ -14,6 +14,13 @@ frontend/.env.local
 backend/target/
 backend/.mvn/wrapper/maven-wrapper.jar
 
+# Rec engine build and per-run outputs
+rec_engine/romberg_cv
+rec_engine/output/features.txt
+rec_engine/output/live_features.txt
+rec_engine/output/live_prediction.json
+rec_engine/output/model_metrics_seed_*.json
+
 # Node
 frontend/node_modules/
 frontend/.next/

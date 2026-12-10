@@ -345,7 +345,145 @@ static double mode_thresh(const std::vector<double>& values) {
   return best;
 }
 
+// Live rows: thresh dMean dMedian dStd dSkew dKurtosis (test second half minus baseline first half).
+static std::vector<Example> load_live(const std::string& path) {
+  std::ifstream in(path);
+  if (!in) throw std::runtime_error("cannot open " + path);
+  std::vector<Example> rows;
+  std::string line;
+  while (std::getline(in, line)) {
+    if (line.empty() || line[0] == '#') continue;
+    std::stringstream ss(line);
+    Example e;
+    ss >> e.thresh;
+    double v;
+    while (ss >> v) e.x.push_back(v);
+    if (e.x.size() == 5) rows.push_back(e);
+  }
+  return rows;
+}
+
+// Fits one model on every labeled pair (minus a validation slice used for tuning and the cutoff)
+// and scores the live example. Same tuning grids as the cross-validation below.
+static int predict_main(int argc, char** argv) {
+  if (argc < 7) {
+    std::cerr << "Usage: romberg_cv predict features.txt live.txt model seed out.json\n";
+    return 1;
+  }
+  auto examples = load_features(argv[2]);
+  auto live_rows = load_live(argv[3]);
+  std::string which = argv[4];
+  unsigned seed = static_cast<unsigned>(std::stoul(argv[5]));
+  std::string out_path = argv[6];
+
+  std::vector<int> pairs;
+  for (const auto& e : examples)
+    if (e.label == 0) pairs.push_back(e.pair_id);
+  std::sort(pairs.begin(), pairs.end());
+  pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
+  if (pairs.size() < 4) {
+    std::cerr << "Need at least 4 device pairs, got " << pairs.size() << "\n";
+    return 1;
+  }
+  std::mt19937 split_rng(seed);
+  std::shuffle(pairs.begin(), pairs.end(), split_rng);
+  int n_val = std::max(2, static_cast<int>(pairs.size()) / 4);
+  std::vector<int> val_pairs(pairs.end() - n_val, pairs.end());
+  std::vector<int> train_pairs(pairs.begin(), pairs.end() - n_val);
+
+  double best_val_auc = -1;
+  double best_thresh = 0;
+  double best_score = 0;
+  double best_cut = 0;
+
+  auto consider = [&](double thresh, const std::vector<double>& val_scores, const std::vector<int>& yval,
+                      double live_score, bool tune_cutoff, double default_cut) {
+    double val_auc = auc(val_scores, yval);
+    if (val_auc > best_val_auc) {
+      best_val_auc = val_auc;
+      best_thresh = thresh;
+      best_score = live_score;
+      best_cut = tune_cutoff ? best_cutoff(val_scores, yval) : default_cut;
+    }
+  };
+
+  for (int step = 40; step <= 250; step += 10) {
+    double thresh = step / 1000.0;
+    auto rows = for_thresh(examples, thresh);
+    const Example* live = nullptr;
+    for (const auto& r : live_rows)
+      if (std::fabs(r.thresh - thresh) < 1e-6) live = &r;
+    if (!live) continue;
+    std::vector<Example> train_raw;
+    for (const auto& e : rows)
+      if (std::find(train_pairs.begin(), train_pairs.end(), e.pair_id) != train_pairs.end()) train_raw.push_back(e);
+    if (train_raw.empty()) continue;
+    auto z = fit_z(train_raw);
+    auto train = subset(rows, train_pairs, z);
+    auto val = subset(rows, val_pairs, z);
+    if (train.empty() || val.empty()) continue;
+    auto live_x = z.apply(live->x);
+    std::vector<std::vector<double>> Xtr;
+    std::vector<double> ytr_d;
+    std::vector<int> ytr, yval;
+    for (const auto& e : train) {
+      Xtr.push_back(e.x);
+      ytr.push_back(e.label);
+      ytr_d.push_back(e.label);
+    }
+    for (const auto& e : val) yval.push_back(e.label);
+
+    if (which == "linear_regression") {
+      auto w = fit_lr(Xtr, ytr_d);
+      std::vector<double> val_scores;
+      for (const auto& e : val) val_scores.push_back(predict_lr(w, e.x));
+      consider(thresh, val_scores, yval, predict_lr(w, live_x), false, 0.5);
+    } else if (which == "svm") {
+      for (double C : {0.01, 0.1, 1.0, 10.0}) {
+        for (int epochs : {40, 80, 160}) {
+          std::mt19937 rng(seed + static_cast<unsigned>(C * 1000) + static_cast<unsigned>(epochs));
+          auto model = fit_svm(Xtr, ytr, rng, C, epochs);
+          std::vector<double> val_scores;
+          for (const auto& e : val) val_scores.push_back(score_svm(model, e.x));
+          consider(thresh, val_scores, yval, score_svm(model, live_x), true, 0);
+        }
+      }
+    } else if (which == "neural_network") {
+      for (int hidden : {2, 4, 8}) {
+        for (double learn : {0.01, 0.05}) {
+          for (int epochs : {60, 120}) {
+            for (double l2 : {0.0, 0.001, 0.01}) {
+              unsigned salt = static_cast<unsigned>(hidden * 1000 + epochs + static_cast<int>(l2 * 1e6) +
+                                                    static_cast<int>(learn * 1000));
+              std::mt19937 rng(seed + salt);
+              auto model = fit_mlp(Xtr, ytr, rng, hidden, learn, epochs, l2);
+              std::vector<double> val_scores;
+              for (const auto& e : val) val_scores.push_back(score_mlp(model, e.x));
+              consider(thresh, val_scores, yval, score_mlp(model, live_x), true, 0.5);
+            }
+          }
+        }
+      }
+    } else {
+      std::cerr << "Unknown model " << which << "\n";
+      return 1;
+    }
+  }
+  if (best_val_auc < 0) {
+    std::cerr << "No threshold produced a usable model\n";
+    return 1;
+  }
+  int label = best_score >= best_cut ? 1 : 0;
+  std::ofstream out(out_path);
+  out << "{\"model\": \"" << which << "\", \"seed\": " << seed << ", \"plThresh\": " << best_thresh
+      << ", \"score\": " << best_score << ", \"cutoff\": " << best_cut << ", \"validationAuc\": " << best_val_auc
+      << ", \"label\": " << label << "}\n";
+  std::cout << "prediction label " << label << " (1 = eyes-closed-like / fail)\n";
+  return 0;
+}
+
 int main(int argc, char** argv) {
+  if (argc > 1 && std::string(argv[1]) == "predict") return predict_main(argc, argv);
   std::string in_path = argc > 1 ? argv[1] : "output/features.txt";
   std::string out_path = argc > 2 ? argv[2] : "output/model_metrics.json";
   auto examples = load_features(in_path);
